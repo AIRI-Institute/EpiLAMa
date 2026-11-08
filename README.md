@@ -1,4 +1,8 @@
 # EpiLAMA
-This a repository accompanying the "Cytokine-Driven Immunogenicity Prediction: Integrating HLA Binding and Cytokine Induction" paper. This paper introduces a suite of cytokine release prediction models EpiLAMA-IL and an immunogenicity prediction model EpiLAMA-IM.
 
-For details on how to use either EpiLAMA-IL or EpiLAMA-IM see their respective README files: [EpiLAMA-IL README](EpiLAMA-IL/README.md) and [EpiLAMA-IM README](EpiLAMA-IM/README.md).
+Production assembly for the models accompanying “Cytokine-Driven Immunogenicity Prediction: Integrating HLA Binding and Cytokine Induction”.
+
+- `EpiLAMA-IM/` is taken from `EpiLAMA-main` and includes its trained IM models, training code, inference code, and example datasets.
+- `EpiLAMA-IL/` is based on the current files from `EpiLAMA-local`. Its inference entry point was completed and aligned with the four bundled weights in `data/models/`.
+
+See [EpiLAMA-IM/README.md](EpiLAMA-IM/README.md) and [EpiLAMA-IL/README.md](EpiLAMA-IL/README.md) for component-specific setup and commands.

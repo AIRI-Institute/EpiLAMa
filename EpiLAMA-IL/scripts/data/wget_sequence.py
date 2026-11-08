@@ -1,27 +1,26 @@
 import time
+import re
 import argparse
 from pathlib import Path
-import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 import requests
+import pandas as pd
 from tqdm import tqdm
 from Bio import Entrez, SeqIO
 from typing import List
 from requests.exceptions import RequestException, HTTPError
 
-# ---------------------------------------------------------------------
-#  Settings
-# ---------------------------------------------------------------------
+
 MAX_UNIPROT_WORKERS = 2  # ~1–2 RPS per thread is safe
 MAX_NCBI_WORKERS = 3     # NCBI rules: ≤ 3 RPS total
 RETRIES = 5
 BACKOFF_FACTOR = 1.0
 FASTA_LINE_LEN = 60
 
-FAILED_429_PATH = Path("not_found_proteins_v2.txt")  # where to log HTTP 429 IDs
+FAILED_429_PATH = Path("not_found_proteins.txt")  # where to log HTTP 429 IDs
 
-Entrez.email = "gavrilenkoalex154@gmail.com"
+# Entrez.email = "gavrilenkoalex154@gmail.com"
 
 NCBI_ID_RE = re.compile(r"\[NCBI\s+(\S+?)\]")
 
@@ -144,7 +143,7 @@ def parse_fasta_to_dict(file_path: str) -> dict[str, str]:
     return fasta_dict
 
 
-def parse_unmatched_txt(filepath: str) -> list[str]:
+def parse_txt(filepath: str) -> list[str]:
     """Read a .txt file of IDs (one per line) and return as a list."""
     with open(filepath, 'r') as f:
         return [line.strip() for line in f if line.strip()]
@@ -168,34 +167,39 @@ def parse_log(fp: Path | str) -> List[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Download protein sequences by UniProt/NCBI IDs")
-    parser.add_argument("--ncbi_ids", default="missing_v2ncbi_id.txt", help="Path to file with NCBI IDs (one per line)")
-    parser.add_argument("--uniprot_ids", default="missing_v2uniprot_id.txt", help="Path to file with UniProt IDs (one per line)")
-    parser.add_argument("--out_ncbi", default="data/processed/ncbi_sequences_v1.fasta", help="Output FASTA for NCBI sequences")
-    parser.add_argument("--out_uniprot", default="data/processed/uniprot_sequences.fasta", help="Output FASTA for UniProt sequences")
+    parser.add_argument('--input-file', '-i', default='data/filtered_epitopes.csv',
+        help='Path to csv file with "protein_url"  and "protein_id" columns contains url and ID for NCBI or UniProt database')
+    parser.add_argument("--out-fasta", '-o', default="data/processed/parent_sequences.fasta", 
+        help="Output FASTA for sequences")
     args = parser.parse_args()
 
-    # ---------- NCBI ----------
-    proteins = parse_unmatched_txt(args.ncbi_ids)
-    proteins = list(set([protein for protein in proteins if 'ONTIE' not in protein]))
-    ncbi_fasta = parallel_fetch(
-        proteins,
+
+    df = pd.read_csv(args.input_file)
+    df = df[~pd.isna(df.protein_url)]
+    df.loc[:, 'source'] = df.protein_url.apply(lambda url: 'uniprot' 
+        if url.split('/')[-2] == 'uniprot' 
+        else 'ncbi') 
+    ncbi_ids = list(set(df[df.source == 'ncbi'].protein_id))
+    uniprot_ids = list(set(df[df.source == 'uniprot'].protein_id))
+    if len(ncbi_ids) != 0:
+        ncbi_fasta = parallel_fetch(
+        ncbi_ids,
         fetch_fn=get_ncbi_sequence,
         max_workers=MAX_NCBI_WORKERS,
         desc="NCBI download",
-    )
-    append_many(ncbi_fasta, args.out_ncbi)
+        )
+        append_many(ncbi_fasta, args.out_fasta)
 
-    # ---------- UniProt ----------
-    proteins = parse_unmatched_txt(args.uniprot_ids)
-    proteins = list(set([protein for protein in proteins]))
-    uniprot_fasta = parallel_fetch(
-        proteins,
+    if len(uniprot_ids) != 0:
+        uniprot_fasta = parallel_fetch(
+        uniprot_ids,
         fetch_fn=get_uniprot_sequence,
         max_workers=MAX_UNIPROT_WORKERS,
         desc="UniProt download",
-    )
-    append_many(uniprot_fasta, args.out_uniprot)
-
+        )
+        append_many(uniprot_fasta, args.out_fasta)
+    if ('protein_url' not in df.columns) and ('protein_id' not in df.columns):
+        raise "protein_url and protein_id columns should be in input file"
 
 if __name__ == "__main__":
     main()

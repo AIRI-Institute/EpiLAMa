@@ -1,0 +1,9 @@
+# Relative paths are resolved from this file, not from the current directory.
+models_dir: ../../data/models
+esmc_model_name: esmc_600m
+threshold: 0.5
+models:
+  il2_human: human_IL2_predictor.joblib
+  il4_human: human_IL4_predictor.joblib
+  il10_human: human_IL10_predictor.joblib
+  ifng_human: human_Ifng_predictor.joblib

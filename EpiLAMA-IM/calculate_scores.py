@@ -1,6 +1,13 @@
 import os
+# Suppress TensorFlow/XLA CUDA plugin registration messages (cuFFT, cuDNN, cuBLAS)
+# Must be set before any import that loads TensorFlow (e.g. MHCnuggets)
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+
 import tempfile
+import subprocess
+import sys
 from argparse import ArgumentParser
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -26,7 +33,7 @@ def mhcnuggets_scores(df, mhcII_alleles_file):
     os.unlink(temp.name)
     return mhcnuggets_preds
 
-def deeppeptide_scores(df, deeppeptide_output_dir):
+def deeppeptide_scores(df, deeppeptide_output_dir, cuda_device=0):
     """Run DeepPeptide and turn predictions into per-residue cleave probabilities."""
     if not os.path.exists(deeppeptide_output_dir):
         os.makedirs(deeppeptide_output_dir)
@@ -40,7 +47,13 @@ def deeppeptide_scores(df, deeppeptide_output_dir):
     cwd = os.getcwd()
     os.chdir("DeepPeptide/predictor")
     output_dir = os.path.join(cwd, args.deeppeptide_output_dir)
+    prev_cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
+    os.environ["CUDA_VISIBLE_DEVICES"] = str(cuda_device)
     os.system(f"python predict.py -ff {temp.name} -od {output_dir}")
+    if prev_cvd is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = prev_cvd
+    else:
+        os.environ.pop("CUDA_VISIBLE_DEVICES", None)
     os.unlink(temp.name)
     os.chdir(cwd)
     
@@ -52,19 +65,36 @@ def epilama_il_scores(df, cuda_device=0):
     """Run EpiLAMA-IL."""
     il_input = df[["prot_id", "prot_seq", "epi_start", "epi_end"]].drop_duplicates()
     il_input.columns = ["Protein ID", "Protein Seq", "Starting Position", "Ending Position"]
+    # EpiLAMA-IM uses zero-based, end-exclusive coordinates; the IL CLI uses
+    # one-based, inclusive coordinates.
+    il_input["Starting Position"] = il_input["Starting Position"] + 1
 
-    temp_input = tempfile.NamedTemporaryFile(mode='w+t', delete=False)
-    temp_output = tempfile.NamedTemporaryFile(mode='w+t', delete=False)
-    il_input.to_csv(temp_input.name, index=False)
-    
-    cwd = os.getcwd()
-    os.chdir("../EpiLAMA-IL/scripts/inference")
-    os.system(f"LD_LIBRARY_PATH=$CONDA_PREFIX/lib:$LD_LIBRARY_PATH python -m SWAT.scripts.predict -i {temp_input.name} -o {temp_output.name} --cuda {str(cuda_device)}")
-    os.chdir(cwd)
+    with tempfile.NamedTemporaryFile(mode='w+t', suffix='.csv', delete=False) as temp_input:
+        il_input.to_csv(temp_input.name, index=False)
+        input_path = temp_input.name
+    with tempfile.NamedTemporaryFile(mode='w+t', suffix='.csv', delete=False) as temp_output:
+        output_path = temp_output.name
 
-    preds = pd.read_csv(temp_output.name)
-    os.unlink(temp_input.name)
-    os.unlink(temp_output.name)
+    il_root = Path(__file__).resolve().parents[1] / "EpiLAMA-IL"
+    command = [
+        sys.executable,
+        "-m",
+        "scripts.models.inference",
+        "--input",
+        input_path,
+        "--output",
+        output_path,
+        "--cuda",
+        str(cuda_device),
+    ]
+    try:
+        subprocess.run(command, cwd=il_root, check=True)
+        preds = pd.read_csv(output_path)
+    finally:
+        os.unlink(input_path)
+        os.unlink(output_path)
+
+    preds["Starting Position"] = preds["Starting Position"] - 1
     return preds
 
 def calculate_scores(
@@ -95,7 +125,7 @@ def calculate_scores(
         return_scores.append(mhc_scores)
 
     if not exclude_deeppeptide:
-        dp_scores = deeppeptide_scores(df, deeppeptide_output_dir)
+        dp_scores = deeppeptide_scores(df, deeppeptide_output_dir, cuda_device=cuda_device)
         if output_dir is not None:
             output_file = os.path.join(output_dir, "deeppeptide_probas.pkl")
             dp_scores.to_pickle(output_file)

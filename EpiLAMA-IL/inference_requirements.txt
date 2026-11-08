@@ -1,0 +1,9 @@
+joblib==1.4.2
+lightautoml==0.4.1
+# Optuna 5 and newer cannot deserialize the tuner state stored in the bundled models.
+optuna==4.3.0
+numpy==1.26.4
+pandas==2.2.3
+pyyaml==6.0.2
+torch==2.5.1
+esm==3.1.2

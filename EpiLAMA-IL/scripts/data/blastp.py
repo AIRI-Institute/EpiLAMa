@@ -5,7 +5,7 @@ from typing import List, Dict, Any
 from glob import glob
 import configparser
 import pandas as pd
-from utils import get_mappers_epitopes, seq_hash_int64
+from .utils import get_mappers_epitopes, seq_hash_int64
 
 
 class BlastZipParser:
@@ -96,8 +96,8 @@ class BlastZipParser:
         return self.parse_blast_results()
 
 
-def process_outputs_local_blast():
-    blast_files = glob('/mnt/nfs_protein/shashkova/mRNA_vaccine_data/for_sasha/refseq_select_prot.*.csv')
+def process_outputs_local_blast(blast_pattern: str):
+    blast_files = glob(blast_pattern)
     column_names = [
         "qseqid", "sseqid", "pident", "qlen", "slen", "length",
         "mismatch", "gapopen", "qstart", "qend", "sstart", "send",
@@ -107,6 +107,12 @@ def process_outputs_local_blast():
     for file in blast_files:
         df = pd.read_csv(file, sep='\t', header=None, names=column_names)
         dataframes.append(df)
+
+    if not dataframes:
+        return pd.DataFrame(columns=[
+            'Epitope ID', 'NCBI ID', 'Epitope Seq', 'Hit Seq',
+            'Num changes', 'identity_ratio'
+        ])
 
     df = pd.concat(dataframes, ignore_index=True)
     df = df[['qseqid', 'sseqid', 'qseq', 'sseq', 'mismatch', 'pident']]
@@ -161,11 +167,16 @@ def main():
     config.read("config.ini")
     cytokine_dir = config.get("paths", "cytokine")
     zip_files = glob(cytokine_dir + 'blast/*zip')
+    local_blast_pattern = config.get(
+        "paths",
+        "local_blast_pattern",
+        fallback=cytokine_dir + 'blast/refseq_select_prot.*.csv',
+    )
 
     _, seq2id_mapper = get_mappers_epitopes()
     parser = BlastZipParser(zip_files)
     web_blast_df = parser.extract()
-    local_blast_df = process_outputs_local_blast()
+    local_blast_df = process_outputs_local_blast(local_blast_pattern)
 
     df = pd.concat([web_blast_df, local_blast_df], ignore_index=True)
     df = normalize_sequences(df)

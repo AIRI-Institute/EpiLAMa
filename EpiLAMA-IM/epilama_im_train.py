@@ -1,3 +1,4 @@
+import os
 from argparse import ArgumentParser
 
 import numpy as np
@@ -8,6 +9,7 @@ from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 from sklearn.metrics import average_precision_score
 from imblearn.over_sampling import SMOTE
 
+from config import overfitting_control_params
 from src.utils import load_scores
 from src.utils import calculate_metrics, print_train_test_metrics, save_training_results
 from src.utils import to_npy_array
@@ -67,6 +69,17 @@ def parse_args():
         default="auc",
         help="Metric to use for LAML training",
     )
+    parser.add_argument(
+        "--overfitting_control",
+        action="store_true",
+        help="Whether to use overfitting control",
+    )
+    parser.add_argument(
+        "--fold_group_col",
+        type=str,
+        default="prot_id",
+        help="Column to use as group for stratified group fold splitting",
+    )
     return parser.parse_args()
 
 
@@ -79,6 +92,8 @@ def main_train(
     score_names=None,
     smote_type=None,
     metric="auc",
+    overfitting_control=False,
+    fold_group_col="prot_id",
 ):
     """
     Run model training and save results.
@@ -108,7 +123,14 @@ def main_train(
     metric: str, optional.
         Metric to use for model selection during CV training. If not "auc", 
         `eval(metric)` function will be used. Default: "auc".
+    overfitting_control: bool, optional.
+        Whether to use manual optimization search space constraints to control overfitting. Default: False.
+    fold_group_col: str, optional
+        Column to use as group for stratified group fold splitting. Default: "prot_id".
     """
+    # make sure output directory exists
+    if not os.path.exists(os.path.dirname(output_file)):
+        os.makedirs(os.path.dirname(output_file))
 
     # load scores
     mhc_data = pd.read_csv(input_file, index_col=0)
@@ -130,14 +152,22 @@ def main_train(
         dp_probas=dp_probas,
         scores_columns=scores_columns
     )
+    mhc_scores.to_csv(os.path.join(os.path.dirname(output_file), "dataset_scores.csv"), index=None)
+    
     train_data = mhc_scores[mhc_scores["split"] == "train"]
     test_data = mhc_scores[mhc_scores["split"] == "test"]
-        
+
     # generate CV splits
-    cv_splits = list(StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=RANDOM_STATE).split(
-        train_data, train_data["immuno_target"], train_data["prot_id"],
+    cv_splits = list(
+        StratifiedGroupKFold(
+            n_splits=5, 
+            shuffle=True, 
+            random_state=RANDOM_STATE
+        ).split(
+            X=train_data, 
+            y=train_data["immuno_target"], 
+            groups=train_data[fold_group_col],
     ))
-    train_to_save = train_data.copy()
     train_data = train_data[scores_columns + ["immuno_target"]]
 
     if smote_type == "cv":
@@ -183,20 +213,27 @@ def main_train(
     #         train_to_save.loc[train_to_save.iloc[test_idx].index, f"fold_{i}"] = "test"
     #     train_to_save.to_csv("actual_train.csv", index=None)
     
-    # train model
+    # create model instance
     if metric != "auc":
         metric = eval(metric)
     task = Task(name='binary', metric=metric, greater_is_better=True)
-
+    params = {}
+    if overfitting_control:
+        params = overfitting_control_params
     automl = TabularAutoML(
         task=task,
-        gpu_ids="0,1",
+        gpu_ids="", # use CPU so `colsample_bylevel` works
         general_params={
             "weighted_blender_max_nonzero_coef": 0.0,
-            "use_algos": [["lgb_tuned", "lgb", "linear_l2", "cb"]],
+            "use_algos": [["lgb_tuned", "cb_tuned", "linear_l2"]],
         }, 
+        tuning_params={
+            "fit_on_holdout": False,
+        },
+        **params,
     )
 
+    # train model
     train_preds = automl.fit_predict(
         train_data, 
         roles={"target": "immuno_target"},
@@ -208,23 +245,44 @@ def main_train(
     train_preds = automl.predict(train_data[scores_columns])
     train_preds = to_npy_array(train_preds)[:, 0]
     test_preds = to_npy_array(automl.predict(test_data[scores_columns]))[:, 0]
-    
+    test_data["laml_preds"] = test_preds
 
     # calculate and print metrics
-    train_metrics = calculate_metrics(train_data["immuno_target"], train_preds, thresholds=[0.3, 0.5, 0.7])
-    test_metrics = calculate_metrics(test_data["immuno_target"], test_preds, thresholds=[0.3, 0.5, 0.7])
+    train_metrics, train_best_threshold = calculate_metrics(
+        train_data["immuno_target"], 
+        train_preds, 
+        thresholds=[0.3, 0.5, 0.7], 
+        return_best_threshold=True
+    )
+    test_metrics, test_best_threshold = calculate_metrics(
+        test_data["immuno_target"], 
+        test_preds, 
+        thresholds=[0.3, 0.5, 0.7, train_best_threshold],
+        return_best_threshold=True
+    )
+    train_metrics.update(
+        calculate_metrics(
+            train_data["immuno_target"], 
+            train_preds, 
+            thresholds=[test_best_threshold], 
+            return_best_threshold=False
+        )
+    )
     print("Train / Test")
+    print(f"Best thresholds: {train_best_threshold:.2f} / {test_best_threshold:.2f}")
     print_train_test_metrics(
         train_metrics=train_metrics,
         test_metrics=test_metrics,
     )
-    
-    # save trained model, metrics, predictions and input features
     train_metrics["split"] = "train"
+    train_metrics["best_threshold"] = train_best_threshold
     test_metrics["split"] = "test"
-    metrics_dict = pd.DataFrame([train_metrics, test_metrics])
+    test_metrics["best_threshold"] = test_best_threshold
+    metrics_dict = [train_metrics, test_metrics]
 
-    test_data["laml_preds"] = test_preds
+    # save trained model, metrics, predictions and input features
+    metrics_dict = pd.DataFrame(metrics_dict)
+
     save_training_results(
         output_file, 
         automl, 
@@ -247,4 +305,6 @@ if __name__ == "__main__":
         args.score_names,
         args.smote,
         args.metric,
+        args.overfitting_control,
+        args.fold_group_col,
     )

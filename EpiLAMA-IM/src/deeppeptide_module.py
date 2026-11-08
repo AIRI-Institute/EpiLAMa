@@ -38,7 +38,7 @@ def process_single_file_preds(filepath):
         prot_preds = np.array(seq_out["PREDICTIONS"][prot_id]["probabilities"])
         prot_probas = softmax(prot_preds)
         proba_preds.append({
-            "prot_id": prot_id,
+            "prot_id": prot_id[1:], # exclude ">" sign
             "peptide_proba": prot_probas[:, 1], # probability of peptide
             "propeptide_proba": prot_probas[:, 2] # probability of propeptide
         })

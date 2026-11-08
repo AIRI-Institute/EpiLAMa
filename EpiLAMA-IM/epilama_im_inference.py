@@ -1,3 +1,4 @@
+import os
 from argparse import ArgumentParser
 
 import joblib
@@ -61,6 +62,12 @@ def parse_args():
         default=None,
         help="Column with target values. Will be used to calculate metrics, if provided."
     )
+    parser.add_argument(
+        "--thresholds",
+        type=str,
+        default="0.3,0.5,0.7",
+        help="Thresholds to calculate metrics at, e.g. '0.3,0.5,0.7'"
+    )
     return parser.parse_args()
 
 
@@ -72,6 +79,7 @@ def predict(
     model_file,
     output_file,
     target_col=None,
+    thresholds=[0.3, 0.5, 0.7],
 ):
     """
     Run model inference and save results.
@@ -93,7 +101,13 @@ def predict(
         CSV file to save scores and predictions to.
     target_col: str, optional
         If specified, this column will be used to calculate metrics.
+    thresholds: list[float], optional
+        Thresholds to use for metrics calculations. Default: [0.3, 0.5, 0.7].
     """
+    # Make sure output directory exists
+    if not os.path.exists(os.path.dirname(output_file)):
+        os.makedirs(os.path.dirname(output_file))
+    
     # Load model
     model_dict = joblib.load(model_file)
     scores_columns = model_dict["input_features"]
@@ -123,7 +137,7 @@ def predict(
 
     # calculate and print metrics
     if target_col is not None:
-        metrics_dict = calculate_metrics(mhc_scores[target_col], preds, thresholds=[0.3])
+        metrics_dict = calculate_metrics(mhc_scores[target_col], preds, thresholds=thresholds)
         print_train_test_metrics(metrics_dict)
 
 
@@ -138,4 +152,5 @@ if __name__ == "__main__":
         args.model,
         args.output_file,
         args.target_col,
+        list(map(float, args.thresholds.split(","))),
     )

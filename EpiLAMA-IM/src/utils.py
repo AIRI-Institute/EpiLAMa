@@ -215,9 +215,17 @@ def print_train_test_metrics(train_metrics, test_metrics=None):
             continue
         metric_str = f"{metric}:\t{val:.3f}"
         if test_metrics is not None:
-            test_val = test_metrics[metric]
-            metric_str = f"{metric_str} / {test_val:.3f}"
+            if metric in test_metrics:
+                test_val = test_metrics[metric]
+                metric_str = f"{metric_str} / {test_val:.3f}"
+            else:
+                metric_str = f"{metric_str} / -"
         print(metric_str)
+    if test_metrics is not None:
+        for metric, val in test_metrics.items():
+            if metric not in train_metrics:
+                metric_str = f"{metric}:\t- / {val:.3f}"
+                print(metric_str)
 
 
 def sliding_window_peptides(seq, pep_lengths=[8]):
@@ -232,14 +240,42 @@ def sliding_window_peptides(seq, pep_lengths=[8]):
     return indexed_peptides
 
 
-def calculate_metrics(targets, preds, thresholds=[0.5]):
+def calculate_metrics(targets, preds, thresholds=[0.5], return_best_threshold=False, best_threshold_metric="MCC"):
+    """Calculate metrics for a given set of thresholds. 
+    Find the best threshold for the given metric 
+    (all thresholds from 0.05 to 1.0 with step 0.05 are considered)."""
+    metric_to_func = {
+        "MCC": matthews_corrcoef,
+        "F1": f1_score,
+        "Precision": precision_score,
+        "Recall": recall_score,
+    }
+
     metrics_dict = {
         "ROC AUC": roc_auc_score(targets, preds),
         "PR AUC": average_precision_score(targets, preds),
     }
+    best_threshold_metric_value = None
+    best_threshold = None
+    for threshold in np.arange(5, 101, 5) / 100:
+        threshold_metric = metric_to_func[best_threshold_metric](targets, preds > threshold)
+        if best_threshold_metric_value is None or (threshold_metric > best_threshold_metric_value):
+            best_threshold_metric_value = threshold_metric
+            best_threshold = threshold
+
     for threshold in thresholds:
         metrics_dict[f"Recall @ {threshold}"] = recall_score(targets, preds > threshold)
         metrics_dict[f"Precision @ {threshold}"] = precision_score(targets, preds > threshold)
         metrics_dict[f"F1 @ {threshold}"] = f1_score(targets, preds > threshold)
         metrics_dict[f"MCC @ {threshold}"] = matthews_corrcoef(targets, preds > threshold)
-    return metrics_dict
+    
+    if best_threshold not in thresholds:
+        metrics_dict[f"Recall @ {best_threshold}"] = recall_score(targets, preds > best_threshold)
+        metrics_dict[f"Precision @ {best_threshold}"] = precision_score(targets, preds > best_threshold)
+        metrics_dict[f"F1 @ {best_threshold}"] = f1_score(targets, preds > best_threshold)
+        metrics_dict[f"MCC @ {best_threshold}"] = matthews_corrcoef(targets, preds > best_threshold)
+
+    if return_best_threshold:
+        return metrics_dict, best_threshold
+    else:
+        return metrics_dict

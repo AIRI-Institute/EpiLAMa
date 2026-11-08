@@ -4,6 +4,10 @@ channels:
 dependencies:
   - python==3.10
   - pip==24.3.1
+  - libgcc-ng
+  - libstdcxx-ng
+  - icu
+  - sqlite
   - pip:
     - fairscale==0.4.10
     - ipdb==0.13.9
